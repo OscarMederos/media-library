@@ -262,8 +262,33 @@ class MediaUpdate(BaseModel):
 # -----------------------------
 # Lookup helpers
 # -----------------------------
+_ISBN10_WITH_X = re.compile(r"[0-9]{9}X")
+_ISBN10 = re.compile(r"[0-9]{9}[0-9X]")
+
+
 def normalize_barcode(raw: str) -> str:
-    return "".join(ch for ch in (raw or "") if ch.isdigit())
+    """
+    Reduces a scanned or typed barcode to its digits. The one exception is an
+    ISBN-10 whose check digit is X (e.g. "0-8044-2957-X"): the X is part of the
+    number, so it is kept, upper-cased, as the final character.
+    """
+    text = (raw or "").upper()
+    digits = re.sub(r"[^0-9]", "", text)
+    with_x = re.sub(r"[^0-9X]", "", text)
+    if _ISBN10_WITH_X.fullmatch(with_x):
+        return with_x
+    return digits
+
+
+def is_isbn(code: str) -> bool:
+    """
+    True for a normalized ISBN-13 (Bookland EAN, prefix 978/979) or ISBN-10.
+    Other 13-digit codes, including EANs that start with 0 or 1 (a UPC-A with a
+    leading zero, for instance), are retail barcodes, not ISBNs.
+    """
+    if len(code) == 13:
+        return code.isdigit() and code.startswith(("978", "979"))
+    return _ISBN10.fullmatch(code) is not None
 
 
 def _join_authors(auths: Any) -> str | None:
@@ -361,8 +386,11 @@ _BOOK_KEYWORDS = (
 )
 _MOVIE_KEYWORDS = (
     "movie", "dvd", "blu-ray", "bluray", "blu ray", "4k uhd", "uhd",
-    "digital code", "steelbook", "film",
+    "digital code", "steelbook", "steel book", "film",
 )
+# Movie packaging terms that contain a book keyword; blanked out before the
+# book check so a "Steelbook" Blu-ray is not filed as a book.
+_BOOK_FALSE_POSITIVES = re.compile(r"steel\s?book")
 _GAME_KEYWORDS = (
     "game", "playstation", "ps5", "ps4", "ps3", "ps2", "xbox",
     "nintendo", "switch", "wii", "steam", "video game", "videogame",
@@ -371,7 +399,8 @@ _GAME_KEYWORDS = (
 
 def _infer_one(text: str) -> str:
     t = text.lower()
-    if any(k in t for k in _BOOK_KEYWORDS):
+    book_text = _BOOK_FALSE_POSITIVES.sub(" ", t)
+    if any(k in book_text for k in _BOOK_KEYWORDS):
         return "book"
     if any(k in t for k in _MOVIE_KEYWORDS):
         return "movie"
@@ -476,7 +505,7 @@ def lookup_metadata(barcode: str) -> tuple[str, str, str, str | None, str, str |
     normalized = normalize_barcode(barcode)
 
     # ISBN-10/13 for books
-    if len(normalized) in (10, 13) and normalized.startswith(("978", "979", "0", "1")):
+    if is_isbn(normalized):
         title, author, meta = lookup_isbn_google(normalized)
         if title:
             return (
@@ -822,8 +851,8 @@ def create_media_manual(req: ManualCreate, db: sqlite3.Connection = Depends(get_
     anything a scan can't identify). Gets a synthetic barcode so the existing
     UNIQUE NOT NULL constraint and duplicate-scan logic don't need to change;
     the "MANUAL-" prefix guarantees it can never collide with a real scanned
-    barcode (which is always pure digits) and source="manual" tells /relookup
-    to skip it rather than run metadata lookup against a fake barcode.
+    barcode (digits, plus a trailing X for some ISBN-10s) and source="manual"
+    tells /relookup to skip it rather than run metadata lookup against a fake barcode.
     """
     title = (req.title or "").strip()
     if not title:

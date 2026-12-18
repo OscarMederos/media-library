@@ -64,9 +64,22 @@ def test_infer_one_is_case_insensitive():
 # --- _infer_one: documented precedence and substring quirks -----------------
 
 def test_book_wins_over_movie_within_one_string():
-    # "steelbook" contains "book", so the book family matches first.
-    assert main._infer_one("Steelbook Edition") == "book"
     assert main._infer_one("DVD and Book Bundle") == "book"
+
+
+@pytest.mark.parametrize("text", [
+    "Steelbook Edition",
+    "The Matrix 4K UHD Steelbook",
+    "Limited Edition Steel Book Blu-ray",
+    "STEELBOOK",
+])
+def test_steelbook_is_a_movie_not_a_book(text):
+    # "steelbook" contains "book"; it must not trip the book family.
+    assert main._infer_one(text) == "movie"
+
+
+def test_steelbook_does_not_hide_a_real_book_keyword():
+    assert main._infer_one("Steelbook with Hardcover Art Book") == "book"
 
 
 def test_movie_wins_over_game_within_one_string():
